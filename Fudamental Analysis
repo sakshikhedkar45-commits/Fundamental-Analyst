@@ -1,0 +1,198 @@
+import streamlit as st
+import yfinance as yf
+import pandas as pd
+import plotly.express as px
+from datetime import datetime
+
+# --- Configuration ---
+st.set_page_config(layout="wide", page_title="Fundamental Analysis Dashboard")
+
+# --- Financial Ratio Formulas (Hardcoded for clarity and quick calculation) ---
+# NOTE: yfinance provides many of these metrics directly, but for
+# educational purposes and to ensure all formulas are present, we'll
+# define the calculation logic for derived metrics.
+
+def calculate_ratios(df_metrics):
+    """Calculates key financial ratios from a dataframe of company metrics."""
+    # Ensure all necessary fields exist, handle missing data
+    if df_metrics.empty:
+        return pd.DataFrame()
+
+    ratios = {}
+    
+    # Ratios based on current market data (typically TTM/most recent)
+    try:
+        # Get the latest/most relevant row for P/E, Debt-to-Equity etc.
+        latest = df_metrics.iloc[0]
+        
+        # 1. VALUATION RATIOS (P/E, PEG, etc. - requires market price which yfinance handles)
+        ratios['P/E Ratio'] = latest.get('trailingPE', latest.get('forwardPE', 'N/A'))
+        ratios['Price/Book Ratio'] = latest.get('priceToBook', 'N/A')
+        
+        # 2. LIQUIDITY RATIOS (Requires Balance Sheet - yfinance often provides these directly)
+        ratios['Current Ratio'] = latest.get('currentRatio', 'N/A')
+        ratios['Quick Ratio'] = latest.get('quickRatio', 'N/A')
+        
+        # 3. LEVERAGE RATIOS (Uses Total Debt, Equity, Assets)
+        total_debt = latest.get('totalDebt', 0)
+        total_equity = latest.get('totalStockholderEquity', 0)
+        
+        # Debt-to-Equity = Total Debt / Total Equity
+        ratios['Debt-to-Equity'] = total_debt / total_equity if total_equity else 'N/A'
+        
+    except Exception as e:
+        st.error(f"Error calculating ratios: {e}")
+        return pd.DataFrame()
+
+    return pd.Series(ratios).to_frame('Value')
+
+# --- Data Fetching Function (Cached for performance) ---
+
+@st.cache_data(ttl=3600) # Cache data for 1 hour to prevent excessive API calls
+def get_financial_data(ticker_symbol):
+    """Fetches comprehensive financial data using yfinance."""
+    try:
+        ticker = yf.Ticker(ticker_symbol)
+        
+        # Company Info (for 'History' and 'Details')
+        info = ticker.info
+
+        # Financial Statements (Quarterly/Annual History)
+        # Note: yfinance financial statement data can sometimes be inconsistent or lag
+        bs = ticker.quarterly_balance_sheet.T
+        is_stmt = ticker.quarterly_income_stmt.T
+        cf = ticker.quarterly_cash_flow.T
+        
+        # Key Metrics (Often contains ratios like P/E, P/B, Dividend Yield, etc.)
+        metrics_df = pd.DataFrame([info])
+        
+        return info, bs, is_stmt, cf, metrics_df
+    
+    except Exception as e:
+        st.error(f"Could not fetch data for {ticker_symbol}. Error: {e}")
+        return {}, pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+
+
+# --- Streamlit App Layout ---
+
+st.title("Fundamental Analysis Streamlit Tool 🏦")
+st.markdown("---")
+
+# 1. Sidebar for Ticker Input
+with st.sidebar:
+    st.header("Input")
+    
+    # Input for Stock Ticker
+    ticker_input = st.text_input(
+        "Enter Stock Ticker (e.g., AAPL)", 
+        "AAPL"
+    ).upper()
+    
+    # Date Range for historical price chart (optional)
+    end_date = datetime.today()
+    start_date = end_date - pd.DateOffset(years=5)
+    
+    st.caption("Data is cached for 1 hour.")
+
+# Fetch Data
+info, balance_sheet, income_stmt, cash_flow, metrics_df = get_financial_data(ticker_input)
+
+if not info:
+    st.stop()
+
+# --- Main Page Content ---
+
+# 2. Company Details & History
+st.header(f"Company Details: {info.get('longName', ticker_input)}")
+st.markdown(f"**Industry:** {info.get('industry', 'N/A')} | **Sector:** {info.get('sector', 'N/A')}")
+st.write(info.get('longBusinessSummary', 'No business summary available.'))
+
+# Download Historical Stock Data
+st.subheader("Historical Price Performance")
+# Use a separate yf.download call for simple, clean history data
+history_df = yf.download(ticker_input, start=start_date, end=end_date)
+if not history_df.empty:
+    fig_price = px.line(history_df, y='Close', title=f'{ticker_input} Stock Price (Last 5 Years)')
+    st.plotly_chart(fig_price, use_container_width=True)
+    # The requirement was to record history, so we display the tail of the raw data.
+    with st.expander("Raw Historical Data"):
+        st.dataframe(history_df.tail())
+st.markdown("---")
+
+# 3. Financial Statements (Time-Series Display)
+st.header("Financial Statements (Quarterly)")
+
+tab1, tab2, tab3 = st.tabs(["Income Statement", "Balance Sheet", "Cash Flow Statement"])
+
+with tab1:
+    st.subheader("Income Statement")
+    st.dataframe(income_stmt.rename_axis('Metric').fillna(0), use_container_width=True)
+    
+with tab2:
+    st.subheader("Balance Sheet")
+    st.dataframe(balance_sheet.rename_axis('Metric').fillna(0), use_container_width=True)
+
+with tab3:
+    st.subheader("Cash Flow Statement")
+    st.dataframe(cash_flow.rename_axis('Metric').fillna(0), use_container_width=True)
+st.markdown("---")
+
+
+# 4. Financial Ratios & Trend Lines
+st.header("Key Financial Ratios & Trends")
+
+# --- Ratio Calculation and Display ---
+ratios_df = calculate_ratios(metrics_df)
+
+if not ratios_df.empty:
+    col_ratio_table, col_ratio_chart = st.columns([1, 2])
+    
+    with col_ratio_table:
+        st.subheader("Latest Calculated Ratios")
+        # Format for currency/percentage for better readability
+        st.dataframe(
+            ratios_df.style.format("{:,.2f}"), 
+            use_container_width=True
+        )
+
+    with col_ratio_chart:
+        st.subheader("Ratio Trend Lines (Placeholder)")
+        st.caption("A dedicated API like Financial Modeling Prep or Alpha Vantage is required for full, historical ratio data.")
+        # 
+
+[Image of financial ratio trend lines]
+
+        # Since yfinance provides limited historical ratios, we'll plot a simple Revenue trend
+        # to show the visualization capability.
+        if 'Total Revenue' in income_stmt.columns:
+            df_plot = income_stmt.reset_index().rename(columns={'index': 'Date'})
+            fig_trend = px.line(
+                df_plot, 
+                x='Date', 
+                y='Total Revenue', 
+                title='Quarterly Total Revenue Trend',
+                labels={'Total Revenue': 'Total Revenue ($)'}
+            )
+            fig_trend.update_layout(yaxis_tickformat='.2s')
+            st.plotly_chart(fig_trend, use_container_width=True)
+
+# 5. Financial Formulas Reference (as requested)
+st.markdown("---")
+st.header("Fundamental Formula Reference")
+
+st.markdown("""
+### Key Ratio Formulas
+This section serves as a reference, as the app primarily uses metrics provided by the data source.
+
+* **P/E Ratio (Price-to-Earnings):** $\\text{Market Price per Share} / \\text{Earnings per Share}$
+* **Current Ratio (Liquidity):** $\\text{Total Current Assets} / \\text{Total Current Liabilities}$
+* **Debt-to-Equity Ratio (Leverage):** $\\text{Total Debt} / \\text{Shareholder\\'s Equity}$
+* **Gross Profit Margin (Profitability):** $\\text{Gross Profit} / \\text{Revenue}$
+* **Return on Equity (ROE):** $\\text{Net Income} / \\text{Shareholder\\'s Equity}$
+* **Net Profit Margin (Profitability):** $\\text{Net Income} / \\text{Revenue}$
+""")
+
+st.markdown("---")
+st.info("To run this app: `streamlit run app.py` after installing dependencies.")
+
+# End of app.py
